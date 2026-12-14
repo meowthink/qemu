@@ -38,7 +38,8 @@
 static const Property alcor_chipset_properties[] = {
     DEFINE_PROP_UINT32("ram-size", AlcorState, ram_size, 0), /* MiB */
     DEFINE_PROP_UINT32("num-cpus", AlcorState, num_cpus, 1),
-    DEFINE_PROP_UINT32("revision", AlcorState, revision, 0x00000000),
+    /* 21172-CA implements CIA Pass 3 (TRM 4.2.1). */
+    DEFINE_PROP_UINT32("revision", AlcorState, revision, 2),
 };
 
 /*
@@ -76,74 +77,23 @@ static void alcor_irq_update(AlcorState *s)
  * and the IDE interrupt into pci_isa_irq, which feeds interrupt source
  * 0.  Reads at ISA ports 804-806 return the raw interrupt state;
  * writes program the write-only interrupt mask (1 = disabled).
+ *
+ * Register bit layout (Figure 4-6):
+ *   0x804: INTA0-3 <3:0>, SIO <4>, IDE <5>, INTB0 <7>
+ *   0x805: INTB1-3 <2:0>, INTC0-3 <6:3>, INTD0 <7>
+ *   0x806: INTD1-3 <2:0>
  */
+
+#define ALCOR_PLD_IRQ_MASK      ((1u << 19) - 1)
+#define ALCOR_PLD_IRQ_NONE      31
 
 static uint32_t pld_status(AlcorState *s)
 {
-    AlcorPchipState *pcs = &s->pchip;
-    uint32_t lvl = pcs->pci_irq_level;
-    uint32_t st = 0;
+    uint32_t st = s->pchip.pci_irq_level & ALCOR_PLD_IRQ_MASK;
 
-    /* Port 0x804: INTA0-3, SIO, IDE, INTB0 */
-    if (lvl & BIT(0)) {
-        st |= BIT(0);                   /* INTA0 (slot 2) */
-    }
-    if (lvl & BIT(4)) {
-        st |= BIT(1);                   /* INTA1 (slot 3) */
-    }
-    if (lvl & BIT(8)) {
-        st |= BIT(2);                   /* INTA2 (slot 4) */
-    }
-    if (lvl & BIT(12)) {
-        st |= BIT(3);                   /* INTA3 (slot 6) */
-    }
     if (s->sio_level) {
         st |= BIT(4);                   /* SIO */
     }
-    if (lvl & BIT(18)) {
-        st |= BIT(5);                   /* IDE */
-    }
-    if (lvl & BIT(1)) {
-        st |= BIT(7);                   /* INTB0 */
-    }
-
-    /* Port 0x805: INTB1-3, INTC0-3, INTD0 */
-    if (lvl & BIT(5)) {
-        st |= BIT(8);
-    }
-    if (lvl & BIT(9)) {
-        st |= BIT(9);
-    }
-    if (lvl & BIT(13)) {
-        st |= BIT(10);
-    }
-    if (lvl & BIT(2)) {
-        st |= BIT(11);
-    }
-    if (lvl & BIT(6)) {
-        st |= BIT(12);
-    }
-    if (lvl & BIT(10)) {
-        st |= BIT(13);
-    }
-    if (lvl & BIT(14)) {
-        st |= BIT(14);
-    }
-    if (lvl & BIT(3)) {
-        st |= BIT(15);
-    }
-
-    /* Port 0x806: INTD1-3 */
-    if (lvl & BIT(7)) {
-        st |= BIT(17);
-    }
-    if (lvl & BIT(11)) {
-        st |= BIT(18);
-    }
-    if (lvl & BIT(15)) {
-        st |= BIT(19);
-    }
-
     return st;
 }
 
@@ -1367,17 +1317,19 @@ static int alcor_get_pte_sg(AlcorDMAWindow *win, AddressSpace *as,
                             dma_addr_t iova, uint64_t *pte)
 {
     dma_addr_t tba = ((dma_addr_t)win->t_base & 0xffffff00) << 2;
+    dma_addr_t map_mask = (dma_addr_t)(win->w_mask >> 10);
     dma_addr_t pte_addr;
 
-    pte_addr  = tba & ~(win->w_mask >> 10);
-    pte_addr |= (iova & (win->w_mask | ALCOR_SG_MASK)) >> 10;
+    pte_addr  = tba & ~map_mask;
+    pte_addr |= (iova & ((dma_addr_t)win->w_mask | ALCOR_SG_MASK)) >> 10;
     return alcor_get_pte(as, pte_addr, pte);
 }
 
 static bool alcor_window_translate(AlcorDMAWindow *win, dma_addr_t iova,
                                    AlcorIOTLBEntry *tlbe)
 {
-    uint32_t wmask_ext = win->w_mask | ~W_BASE_ADDR_MASK;
+    dma_addr_t wmask_ext = (dma_addr_t)(win->w_mask | ~W_BASE_ADDR_MASK);
+    dma_addr_t compare_mask = W_BASE_ADDR_MASK & ~(dma_addr_t)win->w_mask;
     dma_addr_t tba = ((dma_addr_t)win->t_base & 0xffffff00) << 2;
 
     /* Check for window disable. */
@@ -1385,8 +1337,9 @@ static bool alcor_window_translate(AlcorDMAWindow *win, dma_addr_t iova,
         goto error;
     }
 
-    /* Check for window hit: compare masked ad<31:20> with Wn_BASE. */
-    if ((iova & wmask_ext) != (win->w_base & W_BASE_ADDR_MASK)) {
+    /* Check for window hit: compare ad<31:20> bits not masked by Wn_MASK. */
+    if ((iova & compare_mask) !=
+        ((dma_addr_t)win->w_base & compare_mask)) {
         goto error;
     }
 
@@ -1641,29 +1594,25 @@ static const MemoryRegionOps iack_ops = {
 
 static int alcor_pcihost_map_irq(PCIDevice *d, int irq_num)
 {
+    static const int irq_map[7][PCI_NUM_PINS] = {
+        /* INTA  INTB  INTC  INTD */
+        {    2,    9,   13,   17 }, /* IDSEL ad16, PCI slot 2 */
+        {    0,    7,   11,   15 }, /* IDSEL ad17, PCI slot 0 */
+        {    1,    8,   12,   16 }, /* IDSEL ad18, PCI slot 1 */
+        {   -1,   -1,   -1,   -1 }, /* IDSEL ad19, SIO */
+        {    3,   10,   14,   18 }, /* IDSEL ad20, PCI slot 3 */
+        {   -1,   -1,   -1,   -1 }, /* IDSEL ad21, reserved */
+        {    5,    5,    5,    5 }, /* IDSEL ad22, IDE */
+    };
     int slot = PCI_SLOT(d->devfn);
+    int irq;
 
-    /*
-     * IDSEL mapping on the AlphaPC 164LX (TRM fig 4-3):
-     *   slot 2 -> ad16, slot 0 -> ad17, slot 1 -> ad18,
-     *   SIO (82378ZB) -> ad19, slot 3 -> ad20, reserved -> ad21,
-     *   IDE (PCI0646) -> ad22.
-     */
-    switch (slot) {
-    case 2:
-    case 3:
-    case 4:
-    case 6:
-        return (slot - 2) * 4 + (irq_num - 1);
-    case 5:                     /* SIO */
-        return 16;
-    case 7:
-        return 17;
-    case 8:                     /* IDE */
-        return 18;
-    default:
-        return 24 + slot;
+    if (slot < 5 || slot > 11 || irq_num < 0 || irq_num >= PCI_NUM_PINS) {
+        return ALCOR_PLD_IRQ_NONE;
     }
+
+    irq = irq_map[slot - 5][irq_num];
+    return irq < 0 ? ALCOR_PLD_IRQ_NONE : irq;
 }
 
 static void alcor_pcihost_set_irq(void *opaque, int n, int level)
@@ -1753,7 +1702,11 @@ static void alcor_pcihost_realize(DeviceState *dev, Error **errp)
                                      alcor_pcihost_set_irq,
                                      alcor_pcihost_map_irq, s,
                                      &s->reg_mem, &s->reg_io,
-                                     PCI_DEVFN(2, 0), 32, TYPE_PCI_BUS);
+                                     PCI_DEVFN(5, 0), 32, TYPE_PCI_BUS);
+    /* Only the four expansion slots, SIO and IDE are wired. */
+    pci_bus_set_slot_reserved_mask(phb->bus,
+                                   ~((1u << 5) | (1u << 6) | (1u << 7) |
+                                     (1u << 8) | (1u << 9) | (1u << 11)));
     pci_setup_iommu(phb->bus, &alcor_pci_iommu_ops, s);
 }
 

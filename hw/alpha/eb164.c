@@ -545,11 +545,11 @@ static void eb164_machine_init(MachineState *machine)
     pci_bus = alcor_get_pci_bus(alcor);
 
     /*
-     * Intel 82378ZB PCI-to-ISA bridge at IDSEL ad19 (device 5).
+     * Intel 82378ZB PCI-to-ISA bridge at IDSEL ad19 (device 8).
      * Its interrupt output (the cascade of the two 8259 PICs) feeds
      * the board interrupt PLD.
      */
-    i82378 = DEVICE(pci_create_simple(pci_bus, PCI_DEVFN(5, 0), "i82378"));
+    i82378 = DEVICE(pci_create_simple(pci_bus, PCI_DEVFN(8, 0), "i82378"));
     qdev_connect_gpio_out(i82378, 0,
                           qdev_get_gpio_in_named(alcor, "irq", 0));
     isa_bus = ISA_BUS(qdev_get_child_bus(i82378, "isa.0"));
@@ -605,11 +605,11 @@ static void eb164_machine_init(MachineState *machine)
     }
 
     /*
-     * CMD PCI0646 IDE controller at IDSEL ad22 (device 8).  Both
+     * CMD PCI0646 IDE controller at IDSEL ad22 (device 11).  Both
      * channels are wired on the board and the part resets in legacy
      * mode (task file registers at 1F0h/3F4h/170h/374h).
      */
-    ide = DEVICE(pci_new(PCI_DEVFN(8, 0), "cmd646-ide"));
+    ide = DEVICE(pci_new(PCI_DEVFN(11, 0), "cmd646-ide"));
     qdev_prop_set_uint32(ide, "secondary", 1);
     pci_realize_and_unref(PCI_DEVICE(ide), pci_bus, &error_fatal);
     pci_ide_create_devs(PCI_DEVICE(ide));
