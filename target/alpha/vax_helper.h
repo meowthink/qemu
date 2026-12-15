@@ -102,7 +102,7 @@ static inline uint32_t vax_register_to_single(uint64_t val)
 /*
  * Convert a value from G-memory format to register format.
  */
-static inline uint64_t vax_double_to_register(uint32_t val)
+static inline uint64_t vax_double_to_register(uint64_t val)
 {
     return hswap64(val);
 }
@@ -110,7 +110,7 @@ static inline uint64_t vax_double_to_register(uint32_t val)
 /*
  * Convert a value from register format to G-memory format.
  */
-static inline uint32_t vax_register_to_double(uint64_t val)
+static inline uint64_t vax_register_to_double(uint64_t val)
 {
     return hswap64(val);
 }
