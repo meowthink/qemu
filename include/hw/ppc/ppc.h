@@ -37,19 +37,11 @@ struct ppc_tb_t {
     int64_t purr_offset;
     void *opaque;
     uint32_t flags;
-    /*
-     * Last full 64-bit timebase value handed to the guest via
-     * cpu_ppc_load_tbl()/cpu_ppc_load_tbu(), or -1 if never read (or
-     * since last_tb_real_ns aged out -- see cpu_ppc_load_tb_monotonic()).
-     */
-    int64_t last_tb;
-    /*
-     * Host QEMU_CLOCK_VIRTUAL time (ns) of the read that produced
-     * last_tb, or -1 if there hasn't been one since reset/expiry. Scopes
-     * the monotonicity guarantee to reads genuinely close together in
-     * real wall-clock time -- see cpu_ppc_load_tb_monotonic()'s comment.
-     */
+    /* Bounded adjustment for closely spaced firmware timebase reads. */
+    uint64_t last_tb;
     int64_t last_tb_real_ns;
+    int64_t last_tb_offset;
+    bool last_tb_valid;
 };
 
 /* PPC Timers flags */

@@ -3,6 +3,7 @@
 #include "system/kvm.h"
 #include "system/tcg.h"
 #include "helper_regs.h"
+#include "hw/ppc/ppc.h"
 #include "mmu-hash64.h"
 #include "migration/cpu.h"
 #include "migration/qemu-file-types.h"
@@ -295,6 +296,10 @@ static int cpu_post_load(void *opaque, int version_id)
              */
             env->quiesced = false;
         }
+    }
+
+    if (env->tb_env) {
+        env->tb_env->last_tb_valid = false;
     }
 
     post_load_update_msr(env);
